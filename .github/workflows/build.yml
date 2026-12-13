@@ -1,0 +1,178 @@
+name: build
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: create sources
+        run: |
+          mkdir -p '.'
+          cat > 'build.gradle' <<'FILE_END'
+          plugins {
+              id 'java'
+              id 'net.minecraftforge.gradle' version '[6.0,6.2)'
+          }
+          version = '1.0.0'
+          group = 'com.example.lightmod'
+          java.toolchain.languageVersion = JavaLanguageVersion.of(17)
+          minecraft {
+              mappings channel: 'official', version: '1.20.1'
+          }
+          dependencies {
+              minecraft 'net.minecraftforge:forge:1.20.1-47.4.0'
+          }
+          tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }
+          jar.finalizedBy 'reobfJar'
+          FILE_END
+          mkdir -p '.'
+          cat > 'gradle.properties' <<'FILE_END'
+          org.gradle.jvmargs=-Xmx3G
+          FILE_END
+          mkdir -p '.'
+          cat > 'settings.gradle' <<'FILE_END'
+          pluginManagement {
+              repositories {
+                  gradlePluginPortal()
+                  maven { url = 'https://maven.minecraftforge.net/' }
+              }
+          }
+          rootProject.name = 'lightmod'
+          FILE_END
+          mkdir -p 'src/main/java/com/example/lightmod'
+          cat > 'src/main/java/com/example/lightmod/ClientEvents.java' <<'FILE_END'
+          package com.example.lightmod;
+
+          import net.minecraft.client.Minecraft;
+          import net.minecraft.world.entity.Entity;
+          import net.minecraft.world.entity.LivingEntity;
+          import net.minecraft.world.entity.boss.enderdragon.EnderDragon;
+          import net.minecraft.world.entity.boss.wither.WitherBoss;
+          import net.minecraft.world.entity.player.Player;
+          import net.minecraftforge.client.event.RenderLivingEvent;
+          import net.minecraftforge.event.TickEvent;
+          import net.minecraftforge.eventbus.api.SubscribeEvent;
+
+          public class ClientEvents {
+              private boolean limited = false;
+
+              // 遠くのモブを描画しない(プレイヤー、ボス、発光中は除く)
+              @SubscribeEvent
+              public void onRenderLiving(RenderLivingEvent.Pre<?, ?> event) {
+                  LivingEntity e = event.getEntity();
+                  if (e instanceof Player || e instanceof EnderDragon || e instanceof WitherBoss
+                          || e.isCurrentlyGlowing()) return;
+
+                  Entity camera = Minecraft.getInstance().getCameraEntity();
+                  if (camera == null) return;
+
+                  double max = Config.MOB_DISTANCE.get();
+                  if (camera.distanceToSqr(e) > max * max) event.setCanceled(true);
+              }
+
+              // 裏にしている間はFPSを下げる
+              @SubscribeEvent
+              public void onClientTick(TickEvent.ClientTickEvent event) {
+                  if (event.phase != TickEvent.Phase.END) return;
+                  Minecraft mc = Minecraft.getInstance();
+
+                  if (!mc.isWindowActive()) {
+                      mc.getWindow().setFramerateLimit(Config.BACKGROUND_FPS.get());
+                      limited = true;
+                  } else if (limited) {
+                      mc.getWindow().setFramerateLimit(mc.options.framerateLimit().get());
+                      limited = false;
+                  }
+              }
+          }
+          FILE_END
+          mkdir -p 'src/main/java/com/example/lightmod'
+          cat > 'src/main/java/com/example/lightmod/Config.java' <<'FILE_END'
+          package com.example.lightmod;
+
+          import net.minecraftforge.common.ForgeConfigSpec;
+
+          public class Config {
+              public static final ForgeConfigSpec SPEC;
+              public static final ForgeConfigSpec.IntValue MOB_DISTANCE;
+              public static final ForgeConfigSpec.IntValue BACKGROUND_FPS;
+
+              static {
+                  ForgeConfigSpec.Builder b = new ForgeConfigSpec.Builder();
+                  MOB_DISTANCE = b.comment("Mobs farther than this (blocks) are not rendered")
+                          .defineInRange("mobRenderDistance", 48, 16, 256);
+                  BACKGROUND_FPS = b.comment("FPS limit while the window is not focused")
+                          .defineInRange("backgroundFps", 10, 1, 60);
+                  SPEC = b.build();
+              }
+          }
+          FILE_END
+          mkdir -p 'src/main/java/com/example/lightmod'
+          cat > 'src/main/java/com/example/lightmod/LightMod.java' <<'FILE_END'
+          package com.example.lightmod;
+
+          import net.minecraftforge.api.distmarker.Dist;
+          import net.minecraftforge.common.MinecraftForge;
+          import net.minecraftforge.fml.IExtensionPoint;
+          import net.minecraftforge.fml.ModLoadingContext;
+          import net.minecraftforge.fml.common.Mod;
+          import net.minecraftforge.fml.config.ModConfig;
+          import net.minecraftforge.fml.loading.FMLEnvironment;
+          import net.minecraftforge.network.NetworkConstants;
+
+          @Mod("lightmod")
+          public class LightMod {
+              public LightMod() {
+                  // サーバー側に入っていなくても接続できるようにする
+                  ModLoadingContext.get().registerExtensionPoint(IExtensionPoint.DisplayTest.class,
+                          () -> new IExtensionPoint.DisplayTest(
+                                  () -> NetworkConstants.IGNORESERVERONLY, (version, network) -> true));
+
+                  if (FMLEnvironment.dist == Dist.CLIENT) {
+                      ModLoadingContext.get().registerConfig(ModConfig.Type.CLIENT, Config.SPEC);
+                      MinecraftForge.EVENT_BUS.register(new ClientEvents());
+                  }
+              }
+          }
+          FILE_END
+          mkdir -p 'src/main/resources/META-INF'
+          cat > 'src/main/resources/META-INF/mods.toml' <<'FILE_END'
+          modLoader="javafml"
+          loaderVersion="[47,)"
+          license="MIT"
+
+          [[mods]]
+          modId="lightmod"
+          version="1.0.0"
+          displayName="Light Mod"
+          description="Simple client-side performance mod"
+
+          [[dependencies.lightmod]]
+          modId="forge"
+          mandatory=true
+          versionRange="[47,)"
+          ordering="NONE"
+          side="CLIENT"
+
+          [[dependencies.lightmod]]
+          modId="minecraft"
+          mandatory=true
+          versionRange="[1.20.1,1.21)"
+          ordering="NONE"
+          side="CLIENT"
+          FILE_END
+          mkdir -p 'src/main/resources'
+          cat > 'src/main/resources/pack.mcmeta' <<'FILE_END'
+          {"pack":{"description":"Light Mod","pack_format":15}}
+          FILE_END
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.8'
+      - run: gradle build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lightmod
+          path: build/libs/*.jar
